@@ -1,0 +1,344 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# Read opkg's status database and emit an SPDX 3.0.1 JSON-LD package inventory.
+# This utility does not invoke opkg and therefore cannot change package state.
+: <<=cut
+=head1 NAME
+
+opkg-create-sbom - create an SPDX SBOM of installed opkg packages
+
+=head1 SYNOPSIS
+
+B<opkg-create-sbom> [B<--format=spdx>] [B<--supplier>=I<NAME>] [B<--version>] [B<-h>|B<--help>]
+
+=head1 DESCRIPTION
+
+Reads the opkg status database and writes an SPDX 3.0.1 JSON-LD document to
+standard output. Installed and partially installed/configured packages are
+included. Records in the C<not-installed> and C<config-files> states are
+excluded. The utility reads the database directly so packages omitted by
+C<opkg list-installed> are not lost.
+
+Package name and version are represented as SPDX package fields. Available
+description, homepage, and source metadata are included. Architecture, opkg
+status, maintainer, and the original opkg license value are retained as
+package attribution text. The declared license is read from the status record
+or the matching opkg control file and emitted using an SPDX
+C<hasDeclaredLicense> relationship to a C<LicenseExpression> element.
+Recognized SPDX identifiers are canonicalized using the bundled license list,
+and compound-license operators are normalized to SPDX notation. Other
+identifiers use custom C<LicenseRef> mappings to C<SimpleLicensingText>
+elements preserving the original tokens. The complete source value is also
+preserved verbatim in attribution text. Missing license metadata is omitted.
+
+Every package has C<software_copyrightText>. A substantive C<Copyright> value
+is read from the status record, falling back to the identity-matched installed
+control file. Notices are preserved verbatim, including continuation lines.
+Missing, empty, or whitespace-only metadata is represented as C<NOASSERTION>,
+not C<NONE>. Copyright ownership is not inferred from supplier, maintainer,
+or license metadata. This is not a scan of installed files and does not
+establish complete copyright coverage.
+
+The package checksums accepted by opkg are emitted in an SPDX C<verifiedUsing>
+array: C<SHA256sum> becomes a C<Hash> with algorithm C<sha256>, and C<MD5sum>
+or the legacy spelling C<MD5Sum> becomes a C<Hash> with algorithm C<md5>.
+Both algorithms are included when available, with SHA-256 first. Each algorithm
+independently uses status metadata, then an exact name/version/architecture
+installed control match, then matching cached indexes. All readable
+uncompressed indexes in the selected lists directory are checked, including
+indexes not mapped by current feed configuration. Conflicting valid cached
+digests prevent an assertion for that algorithm, without discarding a usable
+digest for the other algorithm. Digests must have 64 hexadecimal characters
+for SHA-256 or 32 for MD5 and are normalized to lowercase. If neither algorithm
+has a usable digest, missing or malformed hashes are recorded as
+C<algorithm=NOASSERTION; hashValue=NOASSERTION> in package attribution text,
+without a C<verifiedUsing> hash. SPDX 3.0.1 does not permit C<NOASSERTION> as a
+hash algorithm. No hash is invented. MD5 is retained for compatibility with
+opkg metadata, not as collision-resistant tamper protection; prefer SHA-256
+when checking integrity. SHA-1 and other algorithms not accepted by opkg are
+not inferred from unrelated fields.
+
+These are expected package archive checksums copied from local metadata, not
+newly calculated hashes of installed files. Cached matches establish available
+archive checksums, not installation origin or proof that the installed bytes
+match that archive. Hash comments identify the source and scope. The command
+does not authenticate cached indexes, download archives, or verify their bytes;
+tampering checks require the corresponding archive and trusted metadata.
+
+Dependencies from C<Depends> and C<Pre-Depends> are emitted as C<dependsOn>
+relationships when a declaration resolves to one installed package, including
+virtual names from C<Provides>. Status fields take precedence over matching
+control-file fields. Original declarations and version constraints are retained
+in attribution text. Missing or ambiguous targets are documented in package
+comments rather than guessed. Relationships describe declared dependencies;
+version constraints are not evaluated and runtime use is not inferred.
+
+The SBOM is classified as a deployed inventory, not an instrumented runtime
+inventory. Creation metadata identifies this command and its version as the
+generating tool. The command does not invoke opkg or perform package operations.
+
+Each package has a C<software_packageUrl> of the form
+C<pkg:generic/opkg/NAME@VERSION?arch=ARCH>. C<generic> is the registered PURL
+type; C<opkg> is this utility's namespace convention, not a registered type.
+Names, complete installed versions (including epochs and revisions), and
+architecture values are preserved with PURL percent-encoding.
+
+A C<repository_url> qualifier is added when the exact name/version/architecture
+occurs in one uniquely mapped cached repository, or an explicit installation
+origin is supplied. C<src> and C<src/gz> entries map feed names to URLs;
+uncompressed cached indexes are read from files named after those feeds.
+Repeated URLs are deduplicated. Unmapped indexes, conflicting feed names,
+missing indexes, and ambiguous matches do not establish a repository URL.
+Attribution text distinguishes cached availability from caller-supplied
+installation provenance. An index match does not prove installation origin.
+No indexes are downloaded or refreshed. Generic PURLs do not guarantee
+recognition by vulnerability databases.
+
+=head1 OPTIONS
+
+=over 4
+
+=item B<--format=spdx>
+
+Write SPDX 3.0.1 JSON-LD. This is the default and only supported format.
+
+=item B<--supplier>=I<NAME>, B<--supplier> I<NAME>
+
+Organization name asserted by the caller as the supplier of every included
+package. For example, C<opkg-create-sbom --supplier='Example Vendor'>.
+Emits one shared C<Organization> referenced by each package's C<suppliedBy>.
+Use only when the organization supplied all included packages. This does not
+assert upstream authorship and does not set C<originatedBy>. Omitting the
+option, or specifying an empty or whitespace-only value, omits supplier
+metadata; no supplier is inferred.
+
+=item B<-h>, B<--help>
+
+Display usage information and exit.
+
+=item B<--version>
+
+Display the generator version and exit.
+
+=back
+
+=head1 ENVIRONMENT
+
+=over 4
+
+=item B<OPKG_STATUS_FILE>
+
+Read the status database at this path. If unset, C</var/lib/opkg/status> and
+C</usr/lib/opkg/status> are checked in that order.
+
+=item B<OPKG_INFO_DIR>
+
+Read installed package control files from this directory. If unset, the
+status database's sibling C<info> directory is checked, followed by the
+standard opkg info directories.
+
+=item B<OPKG_CONFIG_FILE>
+
+Read feed configuration from this file, in addition to C<OPKG_CONFIG_DIR>.
+Defaults to C</etc/opkg.conf>. An empty value disables this file.
+
+=item B<OPKG_CONFIG_DIR>
+
+Read C<*.conf> feed configuration files from this directory. Defaults to
+C</etc/opkg>. An empty value disables this directory. Set both configuration
+overrides when inspecting an exported root filesystem.
+
+=item B<OPKG_LISTS_DIR>
+
+Read existing uncompressed cached indexes from this directory. Otherwise,
+use the configured C<lists_dir> (or C<option lists_dir>) path, followed by
+the status database's sibling C<lists> directory and the standard
+C</var/lib/opkg/lists>, C</usr/lib/opkg/lists>, and C</var/opkg-lists>
+locations. An empty value disables index lookup. Configuration paths are
+used literally, not rebased onto an exported root filesystem.
+
+=item B<OPKG_ORIGIN_FILE>
+
+Optional UTF-8 TSV file recording installation origins. Each row has exactly
+four tab-separated, nonempty columns: package name, full installed version,
+architecture, and repository URL. No header is used; empty lines and lines
+starting with C<#> are ignored. Exact-identity mappings override index matches.
+Malformed rows or conflicting mappings are errors. These values are
+caller-supplied assertions, not independently verified installation history.
+
+=back
+
+=head1 EXIT STATUS
+
+=over 4
+
+=item B<Exit status 0>
+
+The SBOM was written successfully, or help was displayed.
+
+=item B<Exit status 1>
+
+Invalid arguments, unreadable or malformed status data, unsupported package
+state, or an output-generation error.
+
+=back
+
+=head1 LIMITATIONS
+
+The SBOM describes package-manager records, not files or observed runtime use.
+Unrecognized opkg package states are treated as errors to avoid silently
+omitting packages.
+
+Feed configuration supports whitespace-separated C<src>, C<src/gz>, and
+C<lists_dir> entries; configuration includes and shell expansion are not
+processed. Repository URLs must use HTTP, HTTPS, or FTP and contain no
+credentials, query string, or fragment. Unsupported URLs in configuration
+are ignored; unsupported explicit origins are errors. This avoids copying
+common repository credentials into the SBOM.
+
+=cut
+
+version=1.0
+
+usage()
+{
+	cat <<'EOF'
+Usage: opkg-create-sbom [--format=spdx] [--supplier=NAME] [--version] [-h|--help]
+
+Create an SPDX 3.0.1 JSON-LD SBOM of installed and partially installed
+packages. The output is written to stdout.
+
+--supplier=NAME or --supplier NAME asserts one organization supplied all packages.
+Set OPKG_STATUS_FILE or OPKG_INFO_DIR to read metadata from non-default paths.
+Feed lookup: OPKG_CONFIG_FILE, OPKG_CONFIG_DIR, OPKG_LISTS_DIR.
+Recorded origins: OPKG_ORIGIN_FILE (name, version, architecture, URL as TSV).
+Otherwise /var/lib/opkg/status and /usr/lib/opkg/status are checked in order.
+EOF
+}
+
+error()
+{
+	printf 'opkg-create-sbom: %s\n' "$*" >&2
+	exit 1
+}
+
+supplier_name=
+while [ "$#" -gt 0 ]; do
+	arg=$1
+	case $arg in
+		--format=spdx) ;;
+		--supplier=*) supplier_name=${arg#--supplier=} ;;
+		--supplier)
+			[ "$#" -ge 2 ] || error '--supplier requires an organization name'
+			shift
+			supplier_name=$1
+			;;
+		--version)
+			printf 'opkg-create-sbom %s\n' "$version"
+			exit 0
+			;;
+		-h|--help)
+			usage
+			exit 0
+			;;
+		*) error "unsupported argument: $arg (try --help)" ;;
+	esac
+	shift
+done
+
+status_file=${OPKG_STATUS_FILE-}
+if [ -z "$status_file" ]; then
+	for candidate in /var/lib/opkg/status /usr/lib/opkg/status; do
+		if [ -r "$candidate" ] && [ -f "$candidate" ]; then
+			status_file=$candidate
+			break
+		fi
+	done
+fi
+
+if [ -z "$status_file" ] || [ ! -r "$status_file" ] || [ ! -f "$status_file" ]; then
+	error "cannot read opkg status database; set OPKG_STATUS_FILE to its path"
+fi
+
+info_dir=${OPKG_INFO_DIR-}
+if [ -z "$info_dir" ]; then
+	status_dir=${status_file%/*}
+	if [ "$status_dir" = "$status_file" ]; then
+		status_dir=.
+	elif [ -z "$status_dir" ]; then
+		status_dir=/
+	fi
+	for candidate in "$status_dir/info" /var/lib/opkg/info /usr/lib/opkg/info; do
+		if [ -d "$candidate" ]; then
+			info_dir=$candidate
+			break
+		fi
+	done
+fi
+
+config_files="${OPKG_CONFIG_FILE-/etc/opkg.conf}
+"
+config_dir=${OPKG_CONFIG_DIR-/etc/opkg}
+if [ -n "$config_dir" ]; then
+	for candidate in "$config_dir"/*.conf; do
+		if [ -f "$candidate" ] && [ -r "$candidate" ]; then
+			config_files="${config_files}${candidate}
+"
+		fi
+	done
+fi
+for setting in OPKG_CONFIG_FILE OPKG_ORIGIN_FILE; do
+	case $setting in
+		OPKG_CONFIG_FILE) candidate=${OPKG_CONFIG_FILE-} ;;
+		OPKG_ORIGIN_FILE) candidate=${OPKG_ORIGIN_FILE-} ;;
+	esac
+	if [ -n "$candidate" ] && { [ ! -f "$candidate" ] || [ ! -r "$candidate" ]; }; then
+		error "cannot read $setting: $candidate"
+	fi
+done
+
+default_lists_dir=
+status_dir=${status_file%/*}
+if [ "$status_dir" = "$status_file" ]; then
+	status_dir=.
+fi
+for candidate in "$status_dir/lists" /var/lib/opkg/lists /usr/lib/opkg/lists /var/opkg-lists; do
+	if [ -d "$candidate" ]; then
+		default_lists_dir=$candidate
+		break
+	fi
+done
+
+created=$(LC_ALL=C date -u '+%Y-%m-%dT%H:%M:%SZ') || error 'could not get current UTC time'
+case $created in
+	????-??-??T??:??:??Z) ;;
+	*) error 'date returned an invalid UTC timestamp' ;;
+esac
+
+script_path=$0
+case $script_path in
+	*/*) ;;
+	*) script_path=$(command -v "$script_path") || error 'could not locate the script file' ;;
+esac
+script_dir=${script_path%/*}
+if [ "$script_dir" = "$script_path" ]; then
+	script_dir=.
+elif [ -z "$script_dir" ]; then
+	script_dir=/
+fi
+
+awk_program=$script_dir/opkg-create-sbom.awk
+if [ ! -r "$awk_program" ]; then
+	error "cannot read awk program: $awk_program"
+fi
+license_list=$script_dir/opkg-create-sbom-spdx-list.tsv
+if [ ! -r "$license_list" ]; then
+	error "cannot read SPDX license list: $license_list"
+fi
+
+OPKG_SBOM_SUPPLIER="$supplier_name" \
+OPKG_SBOM_CONFIG_FILES="$config_files" OPKG_SBOM_DEFAULT_LISTS_DIR="$default_lists_dir" \
+LC_ALL=C awk -v created="$created" -v info_dir="$info_dir" -v tool_version="$version" \
+	-v license_list_path="$license_list" \
+	-f "$awk_program" "$status_file"
